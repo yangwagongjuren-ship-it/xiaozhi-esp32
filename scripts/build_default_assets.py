@@ -681,6 +681,15 @@ def read_multinet_from_sdkconfig(sdkconfig_path):
     return models
 
 
+def read_ns_enabled_from_sdkconfig(sdkconfig_path):
+    """Return whether noise suppression is enabled in sdkconfig."""
+    if not os.path.exists(sdkconfig_path):
+        return False
+
+    with io.open(sdkconfig_path, "r", encoding="utf-8") as f:
+        return any(line.strip() == 'CONFIG_XZ_ENABLE_NS=y' for line in f)
+
+
 def read_ns_from_sdkconfig(sdkconfig_path):
     """
     Read noise suppression (NS) model from sdkconfig
@@ -1082,9 +1091,15 @@ def main():
     elif multinet_model_names:
         print(f"  Note: Found multinet models {multinet_model_names} but USE_CUSTOM_WAKE_WORD is disabled, skipping")
 
-    # 4. Package noise suppression model when NSNET2 is selected
+    # 4. Package noise suppression models only when NS is enabled
     ns_model_names = read_ns_from_sdkconfig(args.sdkconfig)
-    ns_model_paths = get_ns_model_paths(ns_model_names, args.esp_sr_model_path)
+    ns_model_paths = []
+    if read_ns_enabled_from_sdkconfig(args.sdkconfig):
+        ns_model_paths = get_ns_model_paths(ns_model_names, args.esp_sr_model_path)
+        if len(ns_model_paths) != len(ns_model_names):
+            parser.error("Noise suppression requires selected, available ESP-SR NS models")
+    elif ns_model_names:
+        print(f"  Note: Found NS models {ns_model_names} but XZ_ENABLE_NS is disabled, skipping")
 
     # Print model information (only for models that will actually be packaged)
     if wakenet_model_paths:

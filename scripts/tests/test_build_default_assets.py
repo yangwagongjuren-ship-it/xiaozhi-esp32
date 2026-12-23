@@ -194,6 +194,28 @@ class ConfiguredAssetsTest(unittest.TestCase):
             args.extend(["--max_size", str(max_size)])
         return subprocess.run(args, text=True, capture_output=True)
 
+    def run_ns_builder(self, root, ns_enabled, model_exists=True):
+        self.base_pack(root)
+        sdkconfig = root / "sdkconfig"
+        sdkconfig.write_text(
+            "CONFIG_WAKE_WORD_DISABLED=y\n"
+            "CONFIG_SR_NSN_NSNET2=y\n"
+            f"CONFIG_XZ_ENABLE_NS={'y' if ns_enabled else 'n'}\n",
+            encoding="utf-8",
+        )
+        if model_exists:
+            model_dir = root / "models/nsnet_model/nsnet2"
+            model_dir.mkdir(parents=True)
+            (model_dir / "nsnet2_data").write_bytes(b"nsnet2 weights")
+            (model_dir / "_MODEL_INFO_").write_bytes(b"model info")
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts/build_default_assets.py"),
+             "--sdkconfig", str(sdkconfig), "--base_assets", str(root / "base.bin"),
+             "--output", str(root / "configured.bin"),
+             "--esp_sr_model_path", str(root / "models")],
+            text=True, capture_output=True,
+        )
+
     def test_cli_replaces_models_and_preserves_custom_ui(self):
         for name_length, model, model_directory in (
             (16, "wn9s_hiesp", None), (32, "wn9_hiesp", None),
@@ -234,6 +256,24 @@ class ConfiguredAssetsTest(unittest.TestCase):
             self.assertNotIn("srmodels.bin", files)
             self.assertNotIn("srmodels", json.loads(files["index.json"][0]))
             self.assertEqual(files["image.bin"], original["image.bin"])
+
+    def test_cli_skips_nsnet2_when_noise_suppression_is_disabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_ns_builder(root, ns_enabled=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("XZ_ENABLE_NS is disabled, skipping", result.stdout)
+            files = BUILD.read_assets_entries(root / "configured.bin")
+            self.assertNotIn("srmodels.bin", files)
+            self.assertNotIn("srmodels", json.loads(files["index.json"][0]))
+
+    def test_cli_rejects_missing_nsnet2_when_noise_suppression_is_enabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_ns_builder(root, ns_enabled=True, model_exists=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires selected, available ESP-SR NS models", result.stderr)
+            self.assertFalse((root / "configured.bin").exists())
 
     def test_cli_rejects_assets_that_exceed_partition_size(self):
         with tempfile.TemporaryDirectory() as directory:
